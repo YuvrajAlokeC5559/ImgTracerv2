@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Diagram Editor</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.2.4/fabric.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      font-family: sans-serif;
+    }
+    .toolbar {
+      padding: 10px;
+      background-color: #f5f5f5;
+      border-bottom: 1px solid #ccc;
+    }
+    canvas {
+      border: 1px solid #ccc;
+    }
+    button, label, select {
+      margin: 4px;
+    }
+    #minimap {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      border: 1px solid #aaa;
+      z-index: 9999;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button onclick="addRect()">⬛ Rect</button>
+    <button onclick="addEllipse()">⚪ Ellipse</button>
+    <button onclick="addText()">📝 Text</button>
+    <button onclick="startLine()">➖ Line</button>
+    <button onclick="startArrow()">➡️ Arrow</button>
+    <button onclick="deleteSelected()">❌ Delete</button>
+    <button onclick="undo()">↩️ Undo</button>
+    <button onclick="saveJSON()">💾 Save JSON</button>
+    <button onclick="savePNG()">🖼️ Save PNG</button>
+    <label>
+      🔒 Lock BG
+      <input type="checkbox" id="lockToggle" onchange="toggleLockBG()" />
+    </label>
+    <label>
+      🌫️ Transparency
+      <input type="range" id="transparencySlider" min="0" max="1" step="0.1" value="0.3" onchange="adjustTransparency()" />
+    </label>
+    <label>🎨 Color
+      <input type="color" id="colorPicker" value="#000000" onchange="changeColor()" />
+    </label>
+    <label>📏 Stroke Width
+      <input type="range" id="strokeWidthSlider" min="1" max="10" value="2" onchange="changeStrokeWidth()" />
+    </label>
+    <label>〰️ Line Style
+      <select id="strokeStyleSelect" onchange="changeStrokeStyle()">
+        <option value="solid" selected>Solid</option>
+        <option value="dashed">Dashed</option>
+        <option value="dotted">Dotted</option>
+      </select>
+    </label>
+  </div>
+
+  <canvas id="c"></canvas>
+  <canvas id="minimap" width="200" height="150"></canvas>
+
+  <script>
+    const canvas = new fabric.Canvas('c', { preserveObjectStacking: true });
+    const minimap = new fabric.StaticCanvas('minimap');
+    let backgroundImageObj;
+
+    const initData = JSON.parse(atob("__INJECT_JSON__"));
+    canvas.setWidth(initData.width || 1000);
+    canvas.setHeight(initData.height || 600);
+
+    if (initData.backgroundImage) {
+      fabric.Image.fromURL(initData.backgroundImage, function(img) {
+        img.set({
+          selectable: false,
+          evented: false,
+          opacity: parseFloat(document.getElementById("transparencySlider").value)
+        });
+        canvas.setBackgroundImage(img, canvas.renderAll.bind(canvas));
+        backgroundImageObj = img;
+      });
+    }
+
+    if (initData.objects) {
+      canvas.loadFromJSON(initData, canvas.renderAll.bind(canvas));
+    }
+
+    let history = [];
+    canvas.on('object:added', () => {
+      history.push(JSON.stringify(canvas));
+      updateMinimap();
+    });
+
+    canvas.on('selection:created', updateUI);
+    canvas.on('selection:updated', updateUI);
+
+    function addRect() {
+      canvas.add(new fabric.Rect({
+        left: 100, top: 100, fill: '#eef',
+        width: 120, height: 80, stroke: '#000', strokeWidth: 2
+      }));
+    }
+
+    function addEllipse() {
+      canvas.add(new fabric.Ellipse({
+        left: 150, top: 150, rx: 60, ry: 40,
+        fill: '#fde', stroke: '#000', strokeWidth: 2
+      }));
+    }
+
+    function addText() {
+      canvas.add(new fabric.IText('Label', {
+        left: 200, top: 200, fontSize: 20, fill: '#000'
+      }));
+    }
+
+    function startLine() {
+      canvas.once('mouse:down', function(opt) {
+        const start = canvas.getPointer(opt.e);
+        canvas.once('mouse:up', function(opt2) {
+          const end = canvas.getPointer(opt2.e);
+          const line = new fabric.Line([start.x, start.y, end.x, end.y], {
+            stroke: 'black',
+            strokeWidth: parseInt(document.getElementById("strokeWidthSlider").value)
+          });
+          applyStrokeStyle(line);
+          canvas.add(line);
+        });
+      });
+    }
+
+    function startArrow() {
+      canvas.once('mouse:down', function(opt) {
+        const p1 = canvas.getPointer(opt.e);
+        canvas.once('mouse:up', function(opt2) {
+          const p2 = canvas.getPointer(opt2.e);
+          const arrowLine = new fabric.Line([p1.x, p1.y, p2.x, p2.y], {
+            stroke: 'black',
+            strokeWidth: parseInt(document.getElementById("strokeWidthSlider").value)
+          });
+          applyStrokeStyle(arrowLine);
+
+          const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+          const arrowHead = new fabric.Triangle({
+            left: p2.x,
+            top: p2.y,
+            originX: 'center',
+            originY: 'center',
+            angle: (angle * 180 / Math.PI) + 90, // ✅ FIXED rotation
+            width: 14,
+            height: 20,
+            fill: arrowLine.stroke
+          });
+
+          const group = new fabric.Group([arrowLine, arrowHead], { selectable: true });
+          canvas.add(group);
+        });
+      });
+    }
+
+    function changeColor() {
+      const color = document.getElementById("colorPicker").value;
+      canvas.getActiveObjects().forEach(obj => {
+        if (obj.type === "i-text") {
+          obj.set({ fill: color });
+        } else if (obj.type === "rect" || obj.type === "ellipse") {
+          obj.set({ fill: color, stroke: color });
+        } else if (obj.type === "line") {
+          obj.set({ stroke: color });
+        } else if (obj.type === "group") {
+          obj._objects.forEach(o => {
+            if (o.type === "line") o.set({ stroke: color });
+            if (o.type === "triangle") o.set({ fill: color });
+          });
+        }
+      });
+      canvas.renderAll();
+    }
+
+    function changeStrokeWidth() {
+      const width = parseInt(document.getElementById("strokeWidthSlider").value);
+      canvas.getActiveObjects().forEach(obj => {
+        if (obj.type === "rect" || obj.type === "ellipse") {
+          obj.set({ strokeWidth: width });
+        } else if (obj.type === "line") {
+          obj.set({ strokeWidth: width });
+        } else if (obj.type === "group") {
+          obj._objects.forEach(o => { if (o.type === "line") o.set({ strokeWidth: width }); });
+        }
+      });
+      canvas.renderAll();
+    }
+
+    function changeStrokeStyle() {
+      const style = document.getElementById("strokeStyleSelect").value;
+      canvas.getActiveObjects().forEach(obj => applyStrokeStyle(obj, style));
+      canvas.renderAll();
+    }
+
+    function applyStrokeStyle(obj, style = document.getElementById("strokeStyleSelect").value) {
+      const dash = style === "dashed" ? [10, 5] : style === "dotted" ? [2, 4] : null;
+      if (obj.type === "line") obj.set({ strokeDashArray: dash });
+      if (obj.type === "group") {
+        obj._objects.forEach(o => { if (o.type === "line") o.set({ strokeDashArray: dash }); });
+      }
+    }
+
+    function updateUI() {
+      const obj = canvas.getActiveObject();
+      if (!obj) return;
+
+      if (obj.type === "i-text") document.getElementById("colorPicker").value = obj.fill;
+      else if (obj.type === "rect" || obj.type === "ellipse") document.getElementById("colorPicker").value = obj.fill;
+      else if (obj.type === "line") document.getElementById("colorPicker").value = obj.stroke;
+      else if (obj.type === "group") {
+        const line = obj._objects.find(o => o.type === "line");
+        if (line) {
+          document.getElementById("colorPicker").value = line.stroke;
+          if (line.strokeDashArray) {
+            if (line.strokeDashArray[0] === 10) document.getElementById("strokeStyleSelect").value = "dashed";
+            else if (line.strokeDashArray[0] === 2) document.getElementById("strokeStyleSelect").value = "dotted";
+          } else document.getElementById("strokeStyleSelect").value = "solid";
+        }
+      }
+
+      if (obj.strokeWidth) document.getElementById("strokeWidthSlider").value = obj.strokeWidth;
+    }
+
+    function deleteSelected() {
+      canvas.getActiveObjects().forEach(obj => canvas.remove(obj));
+      canvas.discardActiveObject().renderAll();
+      updateMinimap();
+    }
+
+    function undo() {
+      if (history.length > 1) {
+        history.pop();
+        canvas.loadFromJSON(history[history.length - 1], canvas.renderAll.bind(canvas));
+        updateMinimap();
+      }
+    }
+
+    function saveJSON() {
+      const data = JSON.stringify(canvas.toJSON());
+      const blob = new Blob([data], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.download = 'diagram.json';
+      link.href = URL.createObjectURL(blob);
+      link.click();
+    }
+
+    function savePNG() {
+      const dataURL = canvas.toDataURL({ format: 'png', quality: 1 });
+      const link = document.createElement('a');
+      link.download = 'diagram.png';
+      link.href = dataURL;
+      link.click();
+    }
+
+    function toggleLockBG() {
+      if (!backgroundImageObj) return;
+      backgroundImageObj.selectable = !document.getElementById("lockToggle").checked;
+      backgroundImageObj.evented = !document.getElementById("lockToggle").checked;
+      canvas.renderAll();
+    }
+
+    function adjustTransparency() {
+      if (!backgroundImageObj) return;
+      backgroundImageObj.set({ opacity: parseFloat(document.getElementById("transparencySlider").value) });
+      canvas.renderAll();
+    }
+
+    function updateMinimap() {
+      const scaled = canvas.toDataURL({ format: 'png', multiplier: 0.15 });
+      fabric.Image.fromURL(scaled, function(img) {
+        minimap.clear();
+        img.scaleToWidth(200);
+        minimap.add(img);
+      });
+    }
+
+    updateMinimap();
+  </script>
+</body>
+</html>
